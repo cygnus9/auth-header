@@ -9,6 +9,8 @@ auth-header github
 auth-header github --hostname github.example.com
 auth-header exec --scheme Basic -- company-cli auth print-token
 auth-header exec --no-scheme -- secret-cli read service-key
+auth-header env API_TOKEN
+auth-header envfile API_TOKEN_FILE
 auth-header profile internal
 ```
 
@@ -17,6 +19,8 @@ The command after `exec --` is an executable followed by its argument list. Argu
 Provider stdout is normalized by removing one trailing newline. Empty output, embedded newlines, carriage returns, invalid UTF-8, nonzero exits, failed starts, and timeouts are errors. A successful invocation writes only the formatted header to stdout. Provider stderr is not copied to avoid leaking arbitrary diagnostics.
 
 The default scheme is `Bearer`. Use `--scheme NAME` for another scheme or `--no-scheme` to print the credential unchanged. Schemes must be a single nonempty token. Existing prefixes in credentials are not detected or removed.
+
+`env NAME` uses the value of `NAME` as the credential. `envfile NAME` treats the value of `NAME` as a file path and reads that file's first line as the credential. Both commands use only the first line and reject non-ASCII characters on it; `envfile` does not read later lines.
 
 ## GitHub
 

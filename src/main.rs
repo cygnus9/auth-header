@@ -5,7 +5,7 @@ use std::{
     env,
     fmt::Write as _,
     fs::{self, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -48,6 +48,18 @@ enum Commands {
         scheme: SchemeOptions,
         #[arg(last = true, required = true, value_name = "COMMAND")]
         command: Vec<String>,
+    },
+    /// Use the value of an environment variable as the credential.
+    Env {
+        variable: String,
+        #[command(flatten)]
+        scheme: SchemeOptions,
+    },
+    /// Read the first line of the file named by an environment variable.
+    Envfile {
+        variable: String,
+        #[command(flatten)]
+        scheme: SchemeOptions,
     },
     /// Resolve a named profile from the auth-header TOML configuration.
     Profile {
@@ -251,6 +263,61 @@ fn execute(command: Commands) -> AppResult<()> {
             let selected_scheme = select_scheme(&scheme, None, "exec", Some(program))?;
             resolve_command("exec", program, args, selected_scheme.as_deref())
         }
+        Commands::Env { variable, scheme } => {
+            let selected_scheme = select_scheme(&scheme, None, "env", None)?;
+            let value = env::var(&variable).map_err(|error| {
+                let message = match error {
+                    env::VarError::NotPresent => {
+                        format!("environment variable `{variable}` is not set")
+                    }
+                    env::VarError::NotUnicode(_) => {
+                        format!("environment variable `{variable}` is not valid UTF-8")
+                    }
+                };
+                AppError::tool("env", None, "configuration-invalid", message)
+            })?;
+            print_source_value(
+                "env",
+                &variable,
+                value.as_bytes(),
+                selected_scheme.as_deref(),
+            )
+        }
+        Commands::Envfile { variable, scheme } => {
+            let selected_scheme = select_scheme(&scheme, None, "envfile", None)?;
+            let path = env::var_os(&variable).ok_or_else(|| {
+                AppError::tool(
+                    "envfile",
+                    None,
+                    "configuration-invalid",
+                    format!("environment variable `{variable}` is not set"),
+                )
+            })?;
+            let file = fs::File::open(PathBuf::from(path)).map_err(|error| {
+                AppError::tool(
+                    "envfile",
+                    None,
+                    "configuration-invalid",
+                    format!("could not open the file named by `{variable}`: {error}"),
+                )
+            })?;
+            let mut reader = BufReader::new(file);
+            let mut first_line = Vec::new();
+            reader.read_until(b'\n', &mut first_line).map_err(|error| {
+                AppError::tool(
+                    "envfile",
+                    None,
+                    "configuration-invalid",
+                    format!("could not read the file named by `{variable}`: {error}"),
+                )
+            })?;
+            print_source_value(
+                "envfile",
+                &variable,
+                &first_line,
+                selected_scheme.as_deref(),
+            )
+        }
         Commands::Profile { name, scheme } => execute_profile(&name, &scheme),
         Commands::Log {
             count,
@@ -261,6 +328,26 @@ fn execute(command: Commands) -> AppResult<()> {
             utc,
         } => execute_log(count, all, id, path, utc, json),
     }
+}
+
+fn print_source_value(
+    provider: &str,
+    variable: &str,
+    value: &[u8],
+    scheme: Option<&str>,
+) -> AppResult<()> {
+    let credential = normalize_first_line(value).map_err(|message| {
+        AppError::tool(
+            provider,
+            None,
+            "invalid-credential-output",
+            format!("credential from `{variable}` {message}"),
+        )
+    })?;
+    let header = format_header(&credential, scheme)
+        .map_err(|message| AppError::tool(provider, None, "invalid-credential-output", message))?;
+    println!("{header}");
+    Ok(())
 }
 
 fn execute_profile(name: &str, options: &SchemeOptions) -> AppResult<()> {
@@ -594,6 +681,21 @@ fn normalize_credential(raw: &str) -> Result<String, String> {
         return Err("credential output contains an embedded newline or carriage return".to_owned());
     }
     Ok(normalized.to_owned())
+}
+
+fn normalize_first_line(raw: &[u8]) -> Result<String, String> {
+    let (mut line, terminated) = match raw.iter().position(|byte| *byte == b'\n') {
+        Some(index) => (&raw[..index], true),
+        None => (raw, false),
+    };
+    if terminated {
+        line = line.strip_suffix(b"\r").unwrap_or(line);
+    }
+    if !line.is_ascii() {
+        return Err("has non-ASCII characters on its first line".to_owned());
+    }
+    let line = std::str::from_utf8(line).expect("ASCII bytes are valid UTF-8");
+    normalize_credential(line)
 }
 
 fn execute_log(
@@ -1162,6 +1264,65 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn env_parser_accepts_scheme_options() {
+        let cli =
+            Cli::try_parse_from(["auth-header", "env", "API_TOKEN", "--scheme", "Token"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Env {
+                variable,
+                scheme: SchemeOptions {
+                    no_scheme: false,
+                    scheme: Some(value)
+                }
+            } if variable == "API_TOKEN" && value == "Token"
+        ));
+    }
+
+    #[test]
+    fn envfile_parser_accepts_variable_name() {
+        let cli = Cli::try_parse_from(["auth-header", "envfile", "TOKEN_FILE"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Envfile {
+                variable,
+                scheme: SchemeOptions {
+                    no_scheme: false,
+                    scheme: None
+                }
+            } if variable == "TOKEN_FILE"
+        ));
+    }
+
+    #[test]
+    fn first_line_normalization_ignores_later_lines_and_rejects_non_ascii() {
+        assert_eq!(
+            normalize_first_line(b"secret\r\nnot-used"),
+            Ok("secret".to_owned())
+        );
+        assert_eq!(
+            normalize_first_line("secret\né".as_bytes()),
+            Ok("secret".to_owned())
+        );
+        assert!(
+            normalize_first_line("sécret\nignored".as_bytes())
+                .unwrap_err()
+                .contains("non-ASCII")
+        );
+        assert!(normalize_first_line(b"").is_err());
+        assert!(normalize_first_line(b"secret\r").is_err());
+    }
+
+    #[test]
+    fn first_line_reader_stops_after_newline() {
+        let mut reader = io::Cursor::new(b"secret\n\xff".to_vec());
+        let mut first_line = Vec::new();
+        reader.read_until(b'\n', &mut first_line).unwrap();
+        assert_eq!(normalize_first_line(&first_line), Ok("secret".to_owned()));
+        assert_eq!(reader.position(), 7);
     }
 
     #[test]
