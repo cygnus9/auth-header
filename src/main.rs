@@ -61,6 +61,14 @@ enum Commands {
         #[command(flatten)]
         output: OutputOptions,
     },
+    /// Read the first line of a file as the credential.
+    File {
+        path: PathBuf,
+        #[command(flatten)]
+        scheme: SchemeOptions,
+        #[command(flatten)]
+        output: OutputOptions,
+    },
     /// Read the first line of the file named by an environment variable.
     Envfile {
         variable: String,
@@ -324,6 +332,22 @@ fn execute(command: Commands) -> AppResult<()> {
                 output.json,
             )
         }
+        Commands::File {
+            path,
+            scheme,
+            output,
+        } => {
+            let selected_scheme = select_scheme(&scheme, None, "file", None)?;
+            let source = path.display().to_string();
+            let first_line = read_file_first_line(&path, "file", &format!("`{source}`"))?;
+            print_source_value(
+                "file",
+                &source,
+                &first_line,
+                selected_scheme.as_deref(),
+                output.json,
+            )
+        }
         Commands::Envfile {
             variable,
             scheme,
@@ -338,24 +362,11 @@ fn execute(command: Commands) -> AppResult<()> {
                     format!("environment variable `{variable}` is not set"),
                 )
             })?;
-            let file = fs::File::open(PathBuf::from(path)).map_err(|error| {
-                AppError::tool(
-                    "envfile",
-                    None,
-                    "configuration-invalid",
-                    format!("could not open the file named by `{variable}`: {error}"),
-                )
-            })?;
-            let mut reader = BufReader::new(file);
-            let mut first_line = Vec::new();
-            reader.read_until(b'\n', &mut first_line).map_err(|error| {
-                AppError::tool(
-                    "envfile",
-                    None,
-                    "configuration-invalid",
-                    format!("could not read the file named by `{variable}`: {error}"),
-                )
-            })?;
+            let first_line = read_file_first_line(
+                Path::new(&path),
+                "envfile",
+                &format!("named by `{variable}`"),
+            )?;
             print_source_value(
                 "envfile",
                 &variable,
@@ -378,6 +389,29 @@ fn execute(command: Commands) -> AppResult<()> {
             utc,
         } => execute_log(count, all, id, path, utc, json),
     }
+}
+
+fn read_file_first_line(path: &Path, provider: &str, source: &str) -> AppResult<Vec<u8>> {
+    let file = fs::File::open(path).map_err(|error| {
+        AppError::tool(
+            provider,
+            None,
+            "configuration-invalid",
+            format!("could not open the file {source}: {error}"),
+        )
+    })?;
+    let mut first_line = Vec::new();
+    BufReader::new(file)
+        .read_until(b'\n', &mut first_line)
+        .map_err(|error| {
+            AppError::tool(
+                provider,
+                None,
+                "configuration-invalid",
+                format!("could not read the file {source}: {error}"),
+            )
+        })?;
+    Ok(first_line)
 }
 
 fn print_source_value(

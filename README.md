@@ -10,17 +10,32 @@ auth-header github --hostname github.example.com
 auth-header exec --scheme Basic -- company-cli auth print-token
 auth-header exec --no-scheme -- secret-cli read service-key
 auth-header env API_TOKEN
+auth-header file /path/to/token --json
 auth-header envfile API_TOKEN_FILE
 auth-header profile internal
 ```
 
 The command after `exec --` is an executable followed by its argument list. Arguments support `${NAME}` expansion from the current environment. Expansion is one argument, does not split whitespace, and fails when the variable is missing. The executable name and scheme are not expanded.
 
-Provider stdout is normalized by removing one trailing newline. Empty output, embedded newlines, carriage returns, invalid UTF-8, nonzero exits, failed starts, and timeouts are errors. A successful invocation writes only the formatted header to stdout. Provider stderr is not copied to avoid leaking arbitrary diagnostics.
+Provider stdout is normalized by removing one trailing newline. Empty output, embedded newlines, carriage returns, invalid UTF-8, nonzero exits, failed starts, and timeouts are errors. By default, a successful invocation writes only the formatted header value to stdout. Provider stderr is not copied to avoid leaking arbitrary diagnostics.
 
 The default scheme is `Bearer`. Use `--scheme NAME` for another scheme or `--no-scheme` to print the credential unchanged. Schemes must be a single nonempty token. Existing prefixes in credentials are not detected or removed.
 
-`env NAME` uses the value of `NAME` as the credential. `envfile NAME` treats the value of `NAME` as a file path and reads that file's first line as the credential. Both commands use only the first line and reject non-ASCII characters on it; `envfile` does not read later lines.
+`env NAME` uses the value of `NAME` as the credential. `file PATH` reads the first line of the given file directly. `envfile NAME` treats the value of `NAME` as a file path and reads that file's first line as the credential. All three commands use only the first line and reject non-ASCII characters on it; the file providers do not read later lines. `file` accepts relative and absolute paths; it does not expand environment variables or `~` itself.
+
+### JSON output
+
+Add `--json` (or `-J`) to any credential command (`github`, `exec`, `env`, `file`, `envfile`, or `profile`) to print a JSON object with the header name as its key:
+
+```sh
+API_TOKEN=example-token auth-header env API_TOKEN --json
+# {"Authorization": "Bearer example-token"}
+
+API_TOKEN=example-token auth-header env API_TOKEN -J --no-scheme
+# {"Authorization": "example-token"}
+```
+
+`--scheme NAME` and `--no-scheme` control the value in JSON output just as they do in plain output. For `exec`, put the output option before `--`, for example `auth-header exec --json -- company-cli auth print-token`.
 
 ## GitHub
 
@@ -85,7 +100,7 @@ List and human detail timestamps default to the process environment's local time
 `YYYY-MM-DD HH:MM:SS.sss ±HH:MM`; persisted records retain numeric Unix
 epoch-millisecond timestamps.
 
-`--json` emits pretty-printed machine-readable output. List mode emits a top-level
+For `log`, `--json` emits pretty-printed failure records. List mode emits a top-level
 array whose entries contain exactly `id`, `timestamp`, `provider`, and `category`.
 Detail mode emits one complete safe-record object with exactly `id`, `timestamp`,
 `version`, `provider`, `executable`, `category`, `error_code`, `exit_code`, and
