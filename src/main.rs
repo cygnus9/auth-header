@@ -41,11 +41,15 @@ enum Commands {
         hostname: Option<String>,
         #[command(flatten)]
         scheme: SchemeOptions,
+        #[command(flatten)]
+        output: OutputOptions,
     },
     /// Run an executable and use its stdout as the credential.
     Exec {
         #[command(flatten)]
         scheme: SchemeOptions,
+        #[command(flatten)]
+        output: OutputOptions,
         #[arg(last = true, required = true, value_name = "COMMAND")]
         command: Vec<String>,
     },
@@ -54,18 +58,24 @@ enum Commands {
         variable: String,
         #[command(flatten)]
         scheme: SchemeOptions,
+        #[command(flatten)]
+        output: OutputOptions,
     },
     /// Read the first line of the file named by an environment variable.
     Envfile {
         variable: String,
         #[command(flatten)]
         scheme: SchemeOptions,
+        #[command(flatten)]
+        output: OutputOptions,
     },
     /// Resolve a named profile from the auth-header TOML configuration.
     Profile {
         name: String,
         #[command(flatten)]
         scheme: SchemeOptions,
+        #[command(flatten)]
+        output: OutputOptions,
     },
     /// Inspect retained failure records without invoking a provider.
     Log {
@@ -90,6 +100,12 @@ struct SchemeOptions {
     scheme: Option<String>,
     #[arg(long)]
     no_scheme: bool,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+struct OutputOptions {
+    #[arg(long, short = 'J')]
+    json: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -234,7 +250,11 @@ fn main() {
 
 fn execute(command: Commands) -> AppResult<()> {
     match command {
-        Commands::Github { hostname, scheme } => {
+        Commands::Github {
+            hostname,
+            scheme,
+            output,
+        } => {
             let mut args = vec!["auth".to_owned(), "token".to_owned()];
             if let Some(hostname) = hostname {
                 if hostname.is_empty() || hostname.chars().any(char::is_whitespace) {
@@ -249,9 +269,19 @@ fn execute(command: Commands) -> AppResult<()> {
                 args.push(hostname);
             }
             let selected_scheme = select_scheme(&scheme, None, "github", Some("gh"))?;
-            resolve_command("github", "gh", &args, selected_scheme.as_deref())
+            resolve_command(
+                "github",
+                "gh",
+                &args,
+                selected_scheme.as_deref(),
+                output.json,
+            )
         }
-        Commands::Exec { scheme, command } => {
+        Commands::Exec {
+            scheme,
+            command,
+            output,
+        } => {
             let Some((program, args)) = command.split_first() else {
                 return Err(AppError::tool(
                     "exec",
@@ -261,9 +291,19 @@ fn execute(command: Commands) -> AppResult<()> {
                 ));
             };
             let selected_scheme = select_scheme(&scheme, None, "exec", Some(program))?;
-            resolve_command("exec", program, args, selected_scheme.as_deref())
+            resolve_command(
+                "exec",
+                program,
+                args,
+                selected_scheme.as_deref(),
+                output.json,
+            )
         }
-        Commands::Env { variable, scheme } => {
+        Commands::Env {
+            variable,
+            scheme,
+            output,
+        } => {
             let selected_scheme = select_scheme(&scheme, None, "env", None)?;
             let value = env::var(&variable).map_err(|error| {
                 let message = match error {
@@ -281,9 +321,14 @@ fn execute(command: Commands) -> AppResult<()> {
                 &variable,
                 value.as_bytes(),
                 selected_scheme.as_deref(),
+                output.json,
             )
         }
-        Commands::Envfile { variable, scheme } => {
+        Commands::Envfile {
+            variable,
+            scheme,
+            output,
+        } => {
             let selected_scheme = select_scheme(&scheme, None, "envfile", None)?;
             let path = env::var_os(&variable).ok_or_else(|| {
                 AppError::tool(
@@ -316,9 +361,14 @@ fn execute(command: Commands) -> AppResult<()> {
                 &variable,
                 &first_line,
                 selected_scheme.as_deref(),
+                output.json,
             )
         }
-        Commands::Profile { name, scheme } => execute_profile(&name, &scheme),
+        Commands::Profile {
+            name,
+            scheme,
+            output,
+        } => execute_profile(&name, &scheme, output.json),
         Commands::Log {
             count,
             all,
@@ -335,6 +385,7 @@ fn print_source_value(
     variable: &str,
     value: &[u8],
     scheme: Option<&str>,
+    json: bool,
 ) -> AppResult<()> {
     let credential = normalize_first_line(value).map_err(|message| {
         AppError::tool(
@@ -346,11 +397,15 @@ fn print_source_value(
     })?;
     let header = format_header(&credential, scheme)
         .map_err(|message| AppError::tool(provider, None, "invalid-credential-output", message))?;
-    println!("{header}");
+    if json {
+        println!("{{\"Authorization\": \"{header}\"}}");
+    } else {
+        println!("{header}");
+    }
     Ok(())
 }
 
-fn execute_profile(name: &str, options: &SchemeOptions) -> AppResult<()> {
+fn execute_profile(name: &str, options: &SchemeOptions, json: bool) -> AppResult<()> {
     let config_path = config_path();
     let config_text = match fs::read_to_string(&config_path) {
         Ok(text) => text,
@@ -415,6 +470,7 @@ fn execute_profile(name: &str, options: &SchemeOptions) -> AppResult<()> {
         &profile.program,
         &profile.args,
         selected_scheme.as_deref(),
+        json,
     )
 }
 
@@ -466,6 +522,7 @@ fn resolve_command(
     program: &str,
     args: &[String],
     scheme: Option<&str>,
+    json: bool,
 ) -> AppResult<()> {
     let provider = provider.into();
     let expanded_args = args
@@ -485,7 +542,11 @@ fn resolve_command(
             message,
         )
     })?;
-    println!("{header}");
+    if json {
+        println!("{{\"Authorization\": \"{header}\"}}");
+    } else {
+        println!("{header}");
+    }
     Ok(())
 }
 
@@ -1277,6 +1338,9 @@ mod tests {
                 scheme: SchemeOptions {
                     no_scheme: false,
                     scheme: Some(value)
+                },
+                output: OutputOptions {
+                    json: false
                 }
             } if variable == "API_TOKEN" && value == "Token"
         ));
@@ -1292,6 +1356,9 @@ mod tests {
                 scheme: SchemeOptions {
                     no_scheme: false,
                     scheme: None
+                },
+                output: OutputOptions {
+                    json: false
                 }
             } if variable == "TOKEN_FILE"
         ));
